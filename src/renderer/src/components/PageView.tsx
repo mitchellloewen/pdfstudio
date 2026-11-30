@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FORM_ANNOT_MODE, TextLayer, type PDFDocumentProxy, type PDFPageProxy } from '../pdf/pdfjs'
 import { log, SLOW_DRAW_MS } from '../log'
+import { mainDrawStarted, publishPageShot, thumbKey } from '../pdf/thumbs'
 import {
   CIRCLE_STROKE_PT,
   MARKUP_TOOLS,
@@ -263,6 +264,10 @@ function PageView(props: Props): JSX.Element {
   const stageRef = useRef<HTMLDivElement>(null)
   const [page, setPage] = useState<PDFPageProxy | null>(null)
   const [visible, setVisible] = useState(index < 3)
+  // Closer than `visible`: the text layer is only built for pages on screen
+  // or about to be, and only after the page itself has drawn.
+  const [near, setNear] = useState(false)
+  const [drawn, setDrawn] = useState(false)
   const [renderVp, setRenderVp] = useState<Viewport | null>(null)
   const [pending, setPending] = useState<Pt[]>([])
   const [hoverPt, setHoverPt] = useState<Pt | null>(null)
@@ -312,12 +317,23 @@ function PageView(props: Props): JSX.Element {
       { root: null, rootMargin: '1500px 0px' }
     )
     io.observe(el)
-    return () => io.disconnect()
+    const ioNear = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) setNear(e.isIntersecting)
+      },
+      { root: null, rootMargin: '300px 0px' }
+    )
+    ioNear.observe(el)
+    return () => {
+      io.disconnect()
+      ioNear.disconnect()
+    }
   }, [])
 
   useEffect(() => {
     if (visible) return
     renderTaskRef.current?.cancel()
+    setDrawn(false)
     const c = canvasRef.current
     if (c) {
       c.width = 0
@@ -383,8 +399,11 @@ function PageView(props: Props): JSX.Element {
     renderTaskRef.current = task
     let alive = true
     const startedAt = performance.now()
+    // thumbnails wait while any main-view page is drawing
+    const drawDone = mainDrawStarted()
     task.promise.then(
       () => {
+        drawDone()
         if (!alive) return
         onRenderTime?.(performance.now() - startedAt, { page: index + 1, scale: renderVp.scale, px: w * h })
         const dst = canvasRef.current
@@ -392,16 +411,25 @@ function PageView(props: Props): JSX.Element {
         dst.width = w
         dst.height = h
         dst.getContext('2d')!.drawImage(off, 0, 0)
+        // the thumbnail paints a shrunk copy instead of rendering again
+        publishPageShot(pdfDoc, thumbKey(leaf.srcPage, leaf.rotation, layerVersion), off)
+        setDrawn(true)
         // Release the offscreen backing store now the pixels are copied.
         off.width = 0
         off.height = 0
       },
       (e: unknown) => {
-        if ((e as { name?: string })?.name !== 'RenderingCancelledException') console.error(e)
+        drawDone()
+        if ((e as { name?: string })?.name !== 'RenderingCancelledException') {
+          console.error(e)
+          // a page that can't draw still gets its text layer
+          if (alive) setDrawn(true)
+        }
       }
     )
     return () => {
       alive = false
+      drawDone()
       task.cancel()
     }
     // onRenderTime is a stable callback from App; excluded so a new identity
@@ -427,17 +455,36 @@ function PageView(props: Props): JSX.Element {
   }, [tool, visible, pdfDoc, leaf.srcPage, ocrWords])
 
   // Selectable text layer (also powers highlight/underline/strikeout).
+  //
+  // Built once per page, and only when the page is near the screen *and* has
+  // drawn — fetching text competes with drawing for the one pdf.js worker,
+  // and on plan sheets it costs as much as the draw. A zoom re-lays the
+  // existing layer (TextLayer.update) instead of fetching the text again.
+  // Once built it stays until the page is far off screen, so a selection that
+  // scrolls a little way out of view survives.
+  const [textOn, setTextOn] = useState(false)
+  useEffect(() => {
+    if (near && drawn) setTextOn(true)
+  }, [near, drawn])
+  useEffect(() => {
+    if (!visible) setTextOn(false)
+  }, [visible])
+  const renderVpRef = useRef<Viewport | null>(null)
+  renderVpRef.current = renderVp
+  const textLayerRef = useRef<InstanceType<typeof TextLayer> | null>(null)
   useEffect(() => {
     const host = textHostRef.current
     if (!host) return
     host.textContent = ''
-    if (!page || !renderVp || !visible) return
-    host.style.setProperty('--scale-factor', String(renderVp.scale))
+    const vp = renderVpRef.current
+    if (!page || !textOn || !vp) return
+    host.style.setProperty('--scale-factor', String(vp.scale))
     const tl = new TextLayer({
       textContentSource: page.streamTextContent(),
       container: host,
-      viewport: renderVp
+      viewport: vp
     })
+    textLayerRef.current = tl
     let cancelled = false
     const t0 = performance.now()
     tl.render().then(
@@ -451,9 +498,20 @@ function PageView(props: Props): JSX.Element {
     )
     return () => {
       cancelled = true
+      textLayerRef.current = null
       tl.cancel()
     }
-  }, [page, renderVp, visible])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, textOn])
+
+  // Zoom / rotate: re-lay the text we already have.
+  useEffect(() => {
+    const tl = textLayerRef.current
+    const host = textHostRef.current
+    if (!tl || !host || !renderVp) return
+    host.style.setProperty('--scale-factor', String(renderVp.scale))
+    tl.update({ viewport: renderVp })
+  }, [renderVp])
 
   // Selection paint: the native ::selection is switched off for page text
   // (styles.css) and we draw one bar per line instead — see selectionLines.ts.

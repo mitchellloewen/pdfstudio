@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { log, SLOW_THUMB_MS } from '../log'
-import type { PDFDocumentProxy, PDFPageProxy } from '../pdf/pdfjs'
+import { FORM_ANNOT_MODE, type PDFDocumentProxy, type PDFPageProxy } from '../pdf/pdfjs'
+import { getPageShot, onPageShot, queueThumb, THUMB_CSS_W, thumbDpr, thumbKey } from '../pdf/thumbs'
 import type { PageLeaf } from '../pdf/types'
 
 interface Props {
@@ -58,39 +59,69 @@ function Thumb({
 
   useEffect(() => {
     if (!visible || holdRender) return
+    const key = thumbKey(leaf.srcPage, leaf.rotation, layerVersion)
+    // The main view already drew this page: shrink its bitmap, no render.
+    const paintShot = (): boolean => {
+      const shot = getPageShot(pdfDoc, key)
+      const canvas = canvasRef.current
+      if (!shot || !canvas) return false
+      canvas.width = shot.width
+      canvas.height = shot.height
+      canvas.style.width = `${Math.floor(shot.width / thumbDpr())}px`
+      canvas.getContext('2d')!.drawImage(shot, 0, 0)
+      return true
+    }
+    if (paintShot()) return
     let cancelled = false
     let task: ReturnType<PDFPageProxy['render']> | null = null
-    pdfDoc.getPage(leaf.srcPage).then((page) => {
+    const stop = (): void => {
+      cancelled = true
+      queued.cancel()
+      task?.cancel()
+      unlisten()
+    }
+    const unlisten = onPageShot(() => {
+      if (!cancelled && paintShot()) stop()
+    })
+    // Otherwise wait for the main view to go quiet, then render it ourselves.
+    const queued = queueThumb(async () => {
       if (cancelled) return
+      const page = await pdfDoc.getPage(leaf.srcPage)
+      const canvas = canvasRef.current
+      if (cancelled || !canvas) return
       const rot = (page.rotate + leaf.rotation) % 360
       const base = page.getViewport({ scale: 1, rotation: rot })
-      const dpr = Math.min(window.devicePixelRatio || 1, 2)
-      const scale = (150 * dpr) / base.width
+      const dpr = thumbDpr()
+      const scale = (THUMB_CSS_W * dpr) / base.width
       const vp = page.getViewport({ scale, rotation: rot })
-      const canvas = canvasRef.current
-      if (!canvas) return
-      canvas.width = Math.floor(vp.width)
-      canvas.height = Math.floor(vp.height)
-      canvas.style.width = `${Math.floor(vp.width / dpr)}px`
-      const ctx = canvas.getContext('2d')!
+      // Draw offscreen so a cancelled render never leaves a half-painted thumb.
+      const off = document.createElement('canvas')
+      off.width = Math.max(1, Math.floor(vp.width))
+      off.height = Math.max(1, Math.floor(vp.height))
+      const ctx = off.getContext('2d')!
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, off.width, off.height)
       task = page.render({
         canvasContext: ctx,
         viewport: vp,
+        // same mode as the main view, so pdf.js shares one drawing list
+        annotationMode: FORM_ANNOT_MODE,
         optionalContentConfigPromise: layerConfig ? Promise.resolve(layerConfig as never) : undefined
       })
       const t0 = performance.now()
-      task.promise.then(
-        () => {
-          const ms = performance.now() - t0
-          if (ms >= SLOW_THUMB_MS) log(`slow thumbnail: page ${leaf.srcPage} took ${Math.round(ms)} ms`)
-        },
-        () => {}
-      )
+      await task.promise
+      const ms = performance.now() - t0
+      if (ms >= SLOW_THUMB_MS) log(`slow thumbnail: page ${leaf.srcPage} took ${Math.round(ms)} ms`)
+      if (cancelled) return
+      unlisten()
+      canvas.width = off.width
+      canvas.height = off.height
+      canvas.style.width = `${Math.floor(vp.width / dpr)}px`
+      canvas.getContext('2d')!.drawImage(off, 0, 0)
+      off.width = 0
+      off.height = 0
     })
-    return () => {
-      cancelled = true
-      task?.cancel()
-    }
+    return stop
   }, [pdfDoc, leaf.srcPage, leaf.rotation, visible, layerConfig, layerVersion, holdRender])
   return (
     <div ref={holderRef} className="thumb-holder">
