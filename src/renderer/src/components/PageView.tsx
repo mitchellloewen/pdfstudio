@@ -40,7 +40,8 @@ import {
 import { arcThrough, dist, formatMeasure, polygonArea, polylineLength } from '../pdf/measure'
 import { getEditableLines, type EditableLine } from '../pdf/edit'
 import type { PageImage } from '../pdf/images'
-import ImageLayer, { type ImageSel } from './ImageLayer'
+import ImageLayer, { type ImageDrop, type ImageSel } from './ImageLayer'
+import { registerPageMapper } from '../pageMappers'
 import type { HRect } from '../pdf/search'
 import { mergeIntoLines, selectionGlyphRects, type Bar } from '../selectionLines'
 
@@ -102,8 +103,10 @@ interface Props {
   imageCrop?: boolean
   /** Decoded pixels per draw index, for the crop guide. */
   imageBitmaps?: Record<number, HTMLCanvasElement | null>
-  onImageSelect?: (sel: ImageSel | null) => void
+  onImageSelect?: (sel: ImageSel | null, pageIndex: number) => void
   onImageChange?: (rec: ImageEditAnnot, tag?: string) => void
+  /** A picture was dragged off this page; see ImageLayer. */
+  onImageDropOutside?: (drop: ImageDrop) => boolean
   /** Asks the app to scan this page for embedded images (image tool only). */
   onNeedImages?: (srcPage: number) => void
 }
@@ -254,6 +257,7 @@ function PageView(props: Props): JSX.Element {
     imageBitmaps,
     onImageSelect,
     onImageChange,
+    onImageDropOutside,
     onNeedImages
   } = props
 
@@ -572,6 +576,18 @@ function PageView(props: Props): JSX.Element {
       return { x, y }
     },
     [viewport]
+  )
+
+  // let the app map a point on screen onto this page (a picture dropped here
+  // from another page)
+  useEffect(() => {
+    if (!viewport) return
+    return registerPageMapper(leaf.id, (clientX, clientY) => (overlayRef.current ? toPdf(clientX, clientY) : null))
+  }, [leaf.id, viewport, toPdf])
+
+  const onSelectImage = useCallback(
+    (sel: ImageSel | null) => onImageSelect?.(sel, index),
+    [onImageSelect, index]
   )
 
   const rectScreen = useCallback(
@@ -1587,8 +1603,9 @@ function PageView(props: Props): JSX.Element {
             selected={imageSel ?? null}
             cropMode={!!imageCrop}
             bitmaps={imageBitmaps ?? {}}
-            onSelect={onImageSelect ?? (() => {})}
+            onSelect={onSelectImage}
             onChange={onImageChange ?? (() => {})}
+            onDropOutside={onImageDropOutside}
           />
         )}
       </div>

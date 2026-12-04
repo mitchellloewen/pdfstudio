@@ -253,3 +253,32 @@ export async function cropToStoredImage(canvas: HTMLCanvasElement, crop: Box): P
   out.height = 0
   return { id: uid(), kind, dataUrl, bytes: buf, width: sw, height: sh }
 }
+
+/**
+ * A stored image's pixels on a canvas — the source for copying, cropping or
+ * previewing a picture that already lives in the model rather than the file.
+ * `cap` limits the longer side, as for the drag preview.
+ */
+export function storedToCanvas(img: StoredImage, cap = 0): Promise<HTMLCanvasElement | null> {
+  return new Promise((resolve) => {
+    const el = new Image()
+    el.onload = () => {
+      let w = el.naturalWidth || img.width
+      let h = el.naturalHeight || img.height
+      if (cap > 0 && (w > cap || h > cap)) {
+        const s = Math.min(cap / w, cap / h)
+        w = Math.max(1, Math.round(w * s))
+        h = Math.max(1, Math.round(h * s))
+      }
+      const canvas = document.createElement('canvas')
+      canvas.width = w
+      canvas.height = h
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return resolve(null)
+      ctx.drawImage(el, 0, 0, w, h)
+      resolve(canvas)
+    }
+    el.onerror = () => resolve(null)
+    el.src = img.dataUrl
+  })
+}

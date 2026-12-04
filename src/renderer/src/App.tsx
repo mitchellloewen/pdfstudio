@@ -15,6 +15,7 @@ import {
   type MarkupAnnot,
   type OcrWord,
   type PageLeaf,
+  type Pt,
   type StoredImage,
   type ToolId,
   uid
@@ -34,13 +35,17 @@ import {
   applyImageEdits,
   buildDrawEdits,
   decomposeM,
+  keepOnPage,
   mulM,
+  nextAddedIndex,
   previewDrawIndex,
   scanPageImages,
+  FULL_CROP,
   type Matrix,
   type PageImage
 } from './pdf/images'
-import { cropToStoredImage, decodeEmbeddedImage, previewImage } from './pdf/imagedecode'
+import { cropToStoredImage, decodeEmbeddedImage, previewImage, storedToCanvas } from './pdf/imagedecode'
+import { pageMapper } from './pageMappers'
 import {
   SHEET_SIZES,
   remapModel,
@@ -50,7 +55,7 @@ import {
   type Orientation,
   type PageSizeInfo
 } from './pdf/pagesize'
-import type { ImageSel } from './components/ImageLayer'
+import type { ImageDrop, ImageSel } from './components/ImageLayer'
 import Toolbar, { type LayerInfo, type SigInfo } from './components/Toolbar'
 import TabBar from './components/TabBar'
 import ThumbnailSidebar from './components/ThumbnailSidebar'
@@ -107,8 +112,10 @@ interface DocTab {
   pageImages: Record<number, PageImage[]>
   /** Decoded pixels for the crop guide, keyed `srcPage:drawIndex:imageId`. */
   imageBitmaps: Record<string, HTMLCanvasElement | null>
-  /** The embedded image being edited, on the current page. */
+  /** The embedded image being edited. */
   imageSel: ImageSel | null
+  /** The page (0-based index) that picture is on — not always the current one. */
+  imageSelPage: number
   /** Handles adjust the crop rather than the frame. */
   imageCrop: boolean
   /** Signature of the image edits the rendered document was built from. */
@@ -641,6 +648,7 @@ export default function App(): JSX.Element {
         pageImages: {},
         imageBitmaps: {},
         imageSel: null,
+        imageSelPage: 0,
         imageCrop: false,
         imagePreviewSig: '',
         imagePreviewBusy: false,
@@ -1606,8 +1614,14 @@ export default function App(): JSX.Element {
     [commitModel]
   )
 
+  // a picture can be picked on any page in view, so the selection carries its page
   const selectImage = useCallback(
-    (sel: ImageSel | null) => patchActive(sel ? { imageSel: sel } : { imageSel: null, imageCrop: false }),
+    (sel: ImageSel | null, pageIndex?: number) =>
+      patchActive(
+        sel
+          ? { imageSel: sel, ...(pageIndex !== undefined ? { imageSelPage: pageIndex } : {}) }
+          : { imageSel: null, imageCrop: false }
+      ),
     [patchActive]
   )
 
@@ -1616,18 +1630,222 @@ export default function App(): JSX.Element {
     const tab = tabsRef.current.find((t) => t.id === activeIdRef.current)
     const sel = tab?.imageSel
     if (!tab || !sel) return null
-    const leaf = tab.model.leaves[tab.currentPage - 1]
+    const leaf = tab.model.leaves[tab.imageSelPage]
     if (!leaf) return null
-    const base = (tab.pageImages[leaf.srcPage] ?? []).find((i) => i.index === sel.drawIndex)
-    if (!base) return null
     const rec = tab.model.annotations.find(
       (a): a is ImageEditAnnot =>
         a.type === 'imgedit' && a.leafId === leaf.id && a.drawIndex === sel.drawIndex && a.instance === sel.instance
     )
+    // a picture brought in from another page has no draw in the file: its
+    // record is all there is
+    const added = sel.drawIndex < 0
+    const base: PageImage | undefined = added
+      ? rec && { index: sel.drawIndex, ctm: rec.m, pxWidth: 0, pxHeight: 0, inline: false, nested: false }
+      : (tab.pageImages[leaf.srcPage] ?? []).find((i) => i.index === sel.drawIndex)
+    if (!base) return null
     const m = rec?.m ?? (sel.instance === 0 ? base.ctm : null)
     if (!m) return null
-    return { tab, leaf, base, rec, sel, m, crop: rec?.crop }
+    return { tab, leaf, base, rec, sel, m, crop: rec?.crop, added }
   }, [])
+
+  /**
+   * The selected picture's visible part as a stored image, ready to be drawn
+   * on another page. A picture already held in the model is reused as is; one
+   * from the file is decoded through pdf.js and re-encoded once, with any crop
+   * trimmed off for real.
+   */
+  const takeImage = useCallback(
+    async (
+      tab: DocTab,
+      leaf: PageLeaf,
+      sel: ImageSel,
+      rec: ImageEditAnnot | undefined,
+      crop: Box | undefined
+    ): Promise<StoredImage | null> => {
+      const full = !crop || (crop.x <= 0.001 && crop.y <= 0.001 && crop.w >= 0.999 && crop.h >= 0.999)
+      const held = rec?.imageId ? tab.model.images[rec.imageId] : undefined
+      if (held && full) return held
+      let canvas: HTMLCanvasElement | null = null
+      if (held) {
+        canvas = await storedToCanvas(held)
+      } else if (sel.drawIndex >= 0) {
+        const shownAt = previewDrawIndex(
+          tab.model.annotations.filter((a): a is ImageEditAnnot => a.type === 'imgedit' && a.leafId === leaf.id),
+          sel.drawIndex
+        )
+        if (shownAt >= 0) canvas = await decodeEmbeddedImage(tab.pdfDoc, leaf.srcPage, shownAt)
+      }
+      if (!canvas) return null
+      return cropToStoredImage(canvas, full ? FULL_CROP : crop!)
+    },
+    []
+  )
+
+  /** A picture taken off its page: the record that hides or removes it. */
+  const removalFor = (
+    tab: DocTab,
+    leaf: PageLeaf,
+    sel: ImageSel,
+    rec: ImageEditAnnot | undefined,
+    m: Matrix
+  ): ((anns: Annotation[]) => Annotation[]) => {
+    if (sel.drawIndex >= 0 && sel.instance === 0) {
+      // the file's own draw is suppressed, so Reset can still bring it back
+      const hidden: ImageEditAnnot = {
+        id: rec?.id ?? uid(),
+        leafId: leaf.id,
+        type: 'imgedit',
+        drawIndex: sel.drawIndex,
+        instance: 0,
+        m: rec?.m ?? m,
+        crop: rec?.crop,
+        imageId: rec?.imageId,
+        deleted: true
+      }
+      return (anns) => (anns.some((a) => a.id === hidden.id) ? anns.map((a) => (a.id === hidden.id ? hidden : a)) : [...anns, hidden])
+    }
+    const doomed = rec?.id
+    return (anns) => anns.filter((a) => a.id !== doomed)
+  }
+
+  /** What Copy / Cut put aside, for Paste on any page of any open file. */
+  const imageClipRef = useRef<{ image: StoredImage; m: Matrix; leafId: string } | null>(null)
+  const [hasImageClip, setHasImageClip] = useState(false)
+
+  /** Put a stored picture on a page as a new, independent picture. */
+  const placeImage = useCallback(
+    (tabId: string, leafId: string, image: StoredImage, m: Matrix, extra?: (anns: Annotation[]) => Annotation[]) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId)
+      if (!tab) return null
+      const recs = tab.model.annotations.filter((a): a is ImageEditAnnot => a.type === 'imgedit' && a.leafId === leafId)
+      const rec: ImageEditAnnot = {
+        id: uid(),
+        leafId,
+        type: 'imgedit',
+        drawIndex: nextAddedIndex(recs),
+        instance: 0,
+        m,
+        imageId: image.id
+      }
+      commitModel((md) => ({
+        ...md,
+        images: md.images[image.id] ? md.images : { ...md.images, [image.id]: image },
+        annotations: [...(extra ? extra(md.annotations) : md.annotations), rec]
+      }))
+      return rec
+    },
+    [commitModel]
+  )
+
+  /**
+   * A picture dragged off its page and let go of over another one: it moves
+   * there, keeping the size and angle it has on screen.
+   */
+  const dropImageOnPage = useCallback(
+    (drop: ImageDrop): boolean => {
+      const tab = tabsRef.current.find((t) => t.id === activeIdRef.current)
+      if (!tab) return false
+      // the dragged picture's own layer is on top at the drop point; look past it
+      let index = -1
+      for (const el of document.elementsFromPoint(drop.clientX, drop.clientY)) {
+        if (el.closest('.img-layer')) continue
+        const wrap = el.closest('.page-wrap[data-page-index]')
+        if (wrap) {
+          index = Number(wrap.getAttribute('data-page-index'))
+          break
+        }
+      }
+      const target = tab.model.leaves[index]
+      const source = tab.model.leaves.find((l) => l.id === drop.leafId)
+      if (!target || !source || target.id === source.id) return false
+      const map = pageMapper(target.id)
+      const pts = map ? drop.corners.map((c) => map(c.x, c.y)) : []
+      if (pts.length !== 3 || pts.some((p) => !p)) return false
+      const [o, x, y] = pts as Pt[]
+      const m: Matrix = [x.x - o.x, x.y - o.y, y.x - o.x, y.y - o.y, o.x, o.y]
+      // where the picture stood before the drag, for the removal record
+      const base = (tab.pageImages[source.srcPage] ?? []).find((i) => i.index === drop.sel.drawIndex)
+      const before = drop.rec?.m ?? base?.ctm ?? m
+
+      setStatus('Moving picture…', tab.id)
+      void (async () => {
+        const image = await takeImage(tab, source, drop.sel, drop.rec, drop.crop)
+        if (!image) {
+          toast('This picture could not be read, so it could not be moved to another page.', 'err')
+          setStatus('', tab.id)
+          return
+        }
+        // let go half off the page (on its label, say): pull it fully onto it
+        let placed = m
+        try {
+          placed = keepOnPage(m, (await tab.pdfDoc.getPage(target.srcPage)).view as [number, number, number, number])
+        } catch {
+          /* page size unknown: leave it where it was dropped */
+        }
+        const rec = placeImage(tab.id, target.id, image, placed, removalFor(tab, source, drop.sel, drop.rec, before))
+        // the moved picture stays picked, on its new page, ready to adjust
+        patchActive(
+          rec
+            ? { imageSel: { drawIndex: rec.drawIndex, instance: 0 }, imageSelPage: index, imageCrop: false }
+            : { imageSel: null, imageCrop: false }
+        )
+        setStatus(`Picture moved to page ${index + 1}`, tab.id)
+      })()
+      return true
+    },
+    [takeImage, placeImage, patchActive, toast]
+  )
+
+  /** Copy the selected picture, to paste on this page or another. */
+  const copyImage = useCallback(
+    async (cut = false) => {
+      const c = imageContext()
+      if (!c) return
+      setStatus(cut ? 'Cutting picture…' : 'Copying picture…', c.tab.id)
+      const image = await takeImage(c.tab, c.leaf, c.sel, c.rec, c.crop)
+      if (!image) {
+        toast('This picture could not be read, so it could not be copied.', 'err')
+        setStatus('', c.tab.id)
+        return
+      }
+      imageClipRef.current = { image, m: c.m, leafId: c.leaf.id }
+      setHasImageClip(true)
+      if (cut) {
+        commitModel((md) => ({ ...md, annotations: removalFor(c.tab, c.leaf, c.sel, c.rec, c.m)(md.annotations) }))
+        patchActive({ imageSel: null, imageCrop: false })
+      }
+      setStatus('', c.tab.id)
+      toast(
+        `Picture ${cut ? 'cut' : 'copied'}. Scroll to the page you want it on and press Ctrl+V (or Paste).`,
+        'info'
+      )
+    },
+    [imageContext, takeImage, commitModel, patchActive, toast]
+  )
+
+  /** Put the copied picture on the page in view, then select it. */
+  const pasteImage = useCallback(async () => {
+    const clip = imageClipRef.current
+    const tab = tabsRef.current.find((t) => t.id === activeIdRef.current)
+    const leaf = tab?.model.leaves[tab.currentPage - 1]
+    if (!clip || !tab || !leaf) return
+    let m = clip.m
+    if (clip.leafId === leaf.id) {
+      // same page: step it down and right so it doesn't hide under the last one
+      m = mulM(m, [1, 0, 0, 1, 12, -12] as Matrix)
+    }
+    // a picture from a bigger page may land partly off this one: pull it on
+    try {
+      m = keepOnPage(m, (await tab.pdfDoc.getPage(leaf.srcPage)).view as [number, number, number, number])
+    } catch {
+      /* page size unknown: leave it where it was */
+    }
+    const rec = placeImage(tab.id, leaf.id, clip.image, m)
+    if (!rec) return
+    imageClipRef.current = { ...clip, m, leafId: leaf.id }
+    if (tool !== 'image-edit') setTool('image-edit')
+    patchActive({ imageSel: { drawIndex: rec.drawIndex, instance: 0 }, imageSelPage: tab.currentPage - 1, imageCrop: false })
+  }, [placeImage, patchActive, tool])
 
   /** Rewrite the selected image's placement through `fn`. */
   const editSelectedImage = useCallback(
@@ -1684,6 +1902,25 @@ export default function App(): JSX.Element {
   const duplicateImage = useCallback(() => {
     const c = imageContext()
     if (!c) return
+    if (c.added) {
+      // a picture from another page has no draw to repeat: the copy is a new
+      // picture of the same stored image
+      const drawIndex = nextAddedIndex(
+        c.tab.model.annotations.filter((a): a is ImageEditAnnot => a.type === 'imgedit' && a.leafId === c.leaf.id)
+      )
+      handleImageChange({
+        id: uid(),
+        leafId: c.leaf.id,
+        type: 'imgedit',
+        drawIndex,
+        instance: 0,
+        m: mulM(c.m, [1, 0, 0, 1, 12, -12] as Matrix),
+        crop: c.crop,
+        imageId: c.rec?.imageId
+      })
+      patchActive({ imageSel: { drawIndex, instance: 0 } })
+      return
+    }
     const used = c.tab.model.annotations.filter(
       (a): a is ImageEditAnnot => a.type === 'imgedit' && a.leafId === c.leaf.id && a.drawIndex === c.sel.drawIndex
     )
@@ -1709,7 +1946,7 @@ export default function App(): JSX.Element {
   const deleteImage = useCallback(() => {
     const c = imageContext()
     if (!c) return
-    if (c.sel.instance === 0) {
+    if (c.sel.instance === 0 && !c.added) {
       handleImageChange({
         id: c.rec?.id ?? uid(),
         leafId: c.leaf.id,
@@ -1731,7 +1968,8 @@ export default function App(): JSX.Element {
   /** Put the image back exactly as the file had it. */
   const resetImage = useCallback(() => {
     const c = imageContext()
-    if (!c?.rec) return
+    // a picture brought in from another page has nothing in the file to go back to
+    if (!c?.rec || c.added) return
     const doomed = c.rec.id
     if (c.sel.instance === 0) {
       commitModel((m) => ({ ...m, annotations: m.annotations.filter((a) => a.id !== doomed) }))
@@ -1775,13 +2013,18 @@ export default function App(): JSX.Element {
       return
     }
     setStatus('Trimming image…', c.tab.id)
+    const held = c.rec?.imageId ? c.tab.model.images[c.rec.imageId] : undefined
     const shownAt = previewDrawIndex(
       c.tab.model.annotations.filter(
         (a): a is ImageEditAnnot => a.type === 'imgedit' && a.leafId === c.leaf.id
       ),
       c.sel.drawIndex
     )
-    const source = shownAt < 0 ? null : await decodeEmbeddedImage(c.tab.pdfDoc, c.leaf.srcPage, shownAt)
+    const source = held
+      ? await storedToCanvas(held)
+      : shownAt < 0
+        ? null
+        : await decodeEmbeddedImage(c.tab.pdfDoc, c.leaf.srcPage, shownAt)
     if (!source) {
       toast(
         'This image could not be decoded, so the crop stays as a clipping region — it still prints and exports correctly.',
@@ -1816,13 +2059,15 @@ export default function App(): JSX.Element {
     setStatus(`Image trimmed to ${stored.width} × ${stored.height} px`, c.tab.id)
   }, [imageContext, commitModel, patchActive, toast])
 
-  // Decode the selected picture only when the crop guide needs it — the decode
-  // is a full pdf.js operator-list pass, far too costly to run on selection.
+  // Decode the selected picture for the crop guide and the drag preview. The
+  // decode is a full pdf.js operator-list pass, so on a plain selection it
+  // waits a moment (a quick click-through never pays for it) and the drag
+  // shows only the outline until it is ready; crop mode wants it at once.
   useEffect(() => {
     const tab = active
     const sel = tab?.imageSel
-    if (!tab || !sel || !tab.imageCrop) return
-    const leaf = tab.model.leaves[tab.currentPage - 1]
+    if (!tab || !sel) return
+    const leaf = tab.model.leaves[tab.imageSelPage]
     if (!leaf) return
     const rec = tab.model.annotations.find(
       (a): a is ImageEditAnnot =>
@@ -1831,22 +2076,30 @@ export default function App(): JSX.Element {
     // keyed by the pixels it shows, so moving the picture doesn't re-decode it
     const key = `${leaf.srcPage}:${sel.drawIndex}:${rec?.imageId ?? ''}`
     if (key in tab.imageBitmaps) return
+    const held = rec?.imageId ? tab.model.images[rec.imageId] : undefined
     const shownAt = previewDrawIndex(
       tab.model.annotations.filter((a): a is ImageEditAnnot => a.type === 'imgedit' && a.leafId === leaf.id),
       sel.drawIndex
     )
-    if (shownAt < 0) return
+    if (!held && shownAt < 0) return
     let cancelled = false
-    void previewImage(tab.pdfDoc, leaf.srcPage, shownAt).then((canvas) => {
-      if (cancelled) return
-      setTabs((ts) =>
-        ts.map((t) => (t.id === tab.id ? { ...t, imageBitmaps: { ...t.imageBitmaps, [key]: canvas } } : t))
-      )
-    })
+    const timer = window.setTimeout(
+      () => {
+        const work = held ? storedToCanvas(held, 700) : previewImage(tab.pdfDoc, leaf.srcPage, shownAt)
+        void work.then((canvas) => {
+          if (cancelled) return
+          setTabs((ts) =>
+            ts.map((t) => (t.id === tab.id ? { ...t, imageBitmaps: { ...t.imageBitmaps, [key]: canvas } } : t))
+          )
+        })
+      },
+      tab.imageCrop ? 0 : 200
+    )
     return () => {
       cancelled = true
+      window.clearTimeout(timer)
     }
-  }, [active?.id, active?.imageSel, active?.imageCrop, active?.currentPage, active?.pdfDoc])
+  }, [active?.id, active?.imageSel, active?.imageSelPage, active?.imageCrop, active?.pdfDoc])
 
   /**
    * Rebuild the document the viewer draws from, with the image edits applied.
@@ -1934,11 +2187,13 @@ export default function App(): JSX.Element {
     [toast]
   )
 
-  // The image commands act on the current page, so a selection must not
-  // outlive the page it was made on — otherwise scrolling away and pressing
-  // Delete would remove a different page's picture with the same draw index.
+  // A selection scrolled well out of sight is dropped, so Delete can't remove
+  // a picture you can no longer see. The page next door still counts as in
+  // view: two pages share the window when you drag between them.
   useEffect(() => {
-    if (active?.imageSel) patchActive({ imageSel: null, imageCrop: false })
+    if (active?.imageSel && Math.abs(active.currentPage - 1 - active.imageSelPage) > 1) {
+      patchActive({ imageSel: null, imageCrop: false })
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active?.id, active?.currentPage])
 
@@ -1947,20 +2202,22 @@ export default function App(): JSX.Element {
     const tab = active
     const sel = tab?.imageSel
     if (!tab || !sel) return null
-    const leaf = tab.model.leaves[tab.currentPage - 1]
+    const leaf = tab.model.leaves[tab.imageSelPage]
     if (!leaf) return null
-    const base = (tab.pageImages[leaf.srcPage] ?? []).find((i) => i.index === sel.drawIndex)
-    if (!base) return null
     const rec = tab.model.annotations.find(
       (a): a is ImageEditAnnot =>
         a.type === 'imgedit' && a.leafId === leaf.id && a.drawIndex === sel.drawIndex && a.instance === sel.instance
     )
-    const m = rec?.m ?? (sel.instance === 0 ? base.ctm : null)
+    const added = sel.drawIndex < 0
+    const held = rec?.imageId ? tab.model.images[rec.imageId] : undefined
+    const base = added ? undefined : (tab.pageImages[leaf.srcPage] ?? []).find((i) => i.index === sel.drawIndex)
+    if (!base && !(added && rec)) return null
+    const m = rec?.m ?? (sel.instance === 0 ? base?.ctm : null)
     if (!m) return null
     const d = decomposeM(m)
     const crop = rec?.crop
     // the visible part carries only its share of the pixels
-    const px = Math.round(base.pxWidth * (crop?.w ?? 1))
+    const px = Math.round((held?.width ?? base?.pxWidth ?? 0) * (crop?.w ?? 1))
     const dpi = d.w > 0.01 ? Math.round((px / d.w) * 72) : 0
     const inches = (v: number): string => (v / 72).toFixed(2)
     return {
@@ -1968,9 +2225,10 @@ export default function App(): JSX.Element {
       rotation: Math.round(d.rotation),
       cropped: !!crop,
       copy: sel.instance > 0,
-      edited: !!rec
+      // nothing in the file to reset a picture from another page back to
+      edited: !!rec && !added
     }
-  }, [active?.imageSel, active?.currentPage, active?.pageImages, active?.model.annotations, active?.model.leaves])
+  }, [active?.imageSel, active?.imageSelPage, active?.pageImages, active?.model.annotations, active?.model.leaves])
 
   // ---- standard page size -------------------------------------------------
 
@@ -3026,6 +3284,11 @@ export default function App(): JSX.Element {
           duplicateImage()
           return
         }
+        if (mod && (key === 'c' || key === 'x') && !e.shiftKey) {
+          e.preventDefault()
+          void copyImage(key === 'x')
+          return
+        }
         if (e.key.startsWith('Arrow')) {
           const step = e.shiftKey ? 10 : 1
           const dx = e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0
@@ -3034,6 +3297,13 @@ export default function App(): JSX.Element {
           editSelectedImage((m, crop) => ({ m: mulM(m, [1, 0, 0, 1, dx, dy] as Matrix), crop }), 'img:nudge')
           return
         }
+      }
+
+      // a copied picture pastes onto the page in view, with the image tool on
+      if (mod && key === 'v' && !e.shiftKey && !inField && tool === 'image-edit' && imageClipRef.current) {
+        e.preventDefault()
+        void pasteImage()
+        return
       }
 
       if ((e.key === 'Delete' || e.key === 'Backspace') && active?.selectedId && !active.editingId && !inField) {
@@ -3088,7 +3358,9 @@ export default function App(): JSX.Element {
     selectImage,
     deleteImage,
     duplicateImage,
-    editSelectedImage
+    editSelectedImage,
+    copyImage,
+    pasteImage
   ])
 
   // Page text copies as plain text only. Chromium's default copy also puts
@@ -3434,6 +3706,10 @@ export default function App(): JSX.Element {
         onImageToggleCrop={toggleImageCrop}
         onImageApplyCrop={() => void applyImageCrop()}
         onImageDuplicate={duplicateImage}
+        onImageCopy={() => void copyImage(false)}
+        onImageCut={() => void copyImage(true)}
+        onImagePaste={() => void pasteImage()}
+        imageCanPaste={hasImageClip}
         onImageDelete={deleteImage}
         onImageReset={resetImage}
       />
@@ -3526,11 +3802,12 @@ export default function App(): JSX.Element {
                   layerVersion={active.layerVersion}
                   onRenderTime={noteRenderTime}
                   pageImages={active.pageImages[leaf.srcPage] ?? null}
-                  imageSel={active.currentPage - 1 === idx ? active.imageSel : null}
+                  imageSel={active.imageSelPage === idx ? active.imageSel : null}
                   imageCrop={active.imageCrop}
                   imageBitmaps={bitmapsByDraw(active, leaf.srcPage)}
                   onImageSelect={selectImage}
                   onImageChange={handleImageChange}
+                  onImageDropOutside={dropImageOnPage}
                   onNeedImages={scanImagesForPage}
                 />
               ))}

@@ -16,7 +16,9 @@ import {
   composeM,
   decomposeM,
   invM,
+  keepOnPage,
   mulM,
+  nextAddedIndex,
   previewDrawIndex,
   scanPageImages,
   type ImageDrawEdit,
@@ -450,6 +452,67 @@ async function main(): Promise<void> {
     check('delete + copy cancel out', previewDrawIndex([rec(0, 0, true), rec(0, 1)], 2) === 2)
     check('a deleted draw with no copies has no index', previewDrawIndex([rec(1, 0, true)], 1) === -1)
     check('a deleted draw still resolves to its copy', previewDrawIndex([rec(1, 0, true), rec(1, 1)], 1) === 1)
+  }
+
+  console.log('\n11. moving a picture to another page')
+  {
+    const leaves: PageLeaf[] = [
+      { id: 'L1', srcPage: 1, rotation: 0 },
+      { id: 'L2', srcPage: 2, rotation: 0 },
+      { id: 'L3', srcPage: 3, rotation: 0 }
+    ]
+    const there: Matrix = [160, 0, 0, 120, 50, 600]
+    const second: Matrix = [40, 0, 0, 40, 500, 40]
+    const recsL2: ImageEditAnnot[] = [
+      { id: 'a1', leafId: 'L2', type: 'imgedit', drawIndex: -1, instance: 0, m: there, imageId: 'IMG1' }
+    ]
+    const page: [number, number, number, number] = [0, 0, 612, 792]
+    check('a picture already on the page stays put', matNear(keepOnPage(there, page), there))
+    check('one hanging off the top slides down onto it', matNear(keepOnPage([160, 0, 0, 120, 50, 750], page), [160, 0, 0, 120, 50, 672]))
+    check('one wider than the page is centred across it', matNear(keepOnPage([700, 0, 0, 100, -300, 10], page), [700, 0, 0, 100, -44, 10]))
+    check('first picture brought onto a page is index -1', nextAddedIndex([]) === -1)
+    check('the next one is -2', nextAddedIndex(recsL2) === -2)
+    check('an added picture has no index in the scanned draws', previewDrawIndex(recsL2, -1) === -1)
+    check('added pictures do not shift the original draws', previewDrawIndex(recsL2, 0) === 0)
+    const model: DocModel = {
+      fileName: 'imgedit.pdf',
+      leaves,
+      images: {
+        IMG1: { id: 'IMG1', kind: 'png', dataUrl: '', bytes: toBuf(pngBytes), width: 2, height: 2 }
+      },
+      calibrations: {},
+      annotations: [
+        // gone from page 1 …
+        { id: 'd1', leafId: 'L1', type: 'imgedit', drawIndex: 0, instance: 0, m: [1, 0, 0, 1, 0, 0], deleted: true },
+        // … and on page 2, twice (moved, then pasted again)
+        ...recsL2,
+        { id: 'a2', leafId: 'L2', type: 'imgedit', drawIndex: -2, instance: 0, m: second, imageId: 'IMG1' }
+      ]
+    }
+    const out = await bakeAndSave(toBuf(srcBytes), model, { flatten: true })
+    writeFileSync('test/out-imgedit-crosspage.pdf', out)
+    const p1 = await renderedImageMatrices(out, 1)
+    check('page 1 lost the moved picture', p1.length === 1, `saw ${p1.length}`)
+    const p2 = await renderedImageMatrices(out, 2)
+    check('page 2 keeps its own picture and gains two', p2.length === 3, `saw ${p2.length}`)
+    check('its own picture has not moved', matNear(p2[0], [120, 0, 0, 90, 210, 310]), fmt(p2[0]))
+    check('the moved picture lands where it was dropped', matNear(p2[1], there), fmt(p2[1]))
+    check('the pasted one lands at its own spot, on top', matNear(p2[2], second), fmt(p2[2]))
+    const p3 = await renderedImageMatrices(out, 3)
+    check('page 3, which shares the form, is untouched', p3.length === 1 && matNear(p3[0], [120, 0, 0, 90, 210, 70]), fmt(p3[0]))
+
+    // the page's own content leaving a matrix in force must not skew the new draw
+    const leaky = await PDFDocument.create()
+    const img = await leaky.embedPng(pngBytes)
+    const lp = leaky.addPage([612, 792])
+    lp.node.set(PDFName.of('Contents'), leaky.context.register(leaky.context.flateStream('2 0 0 2 0 0 cm 50 0 0 50 0 0 cm /Im1 Do')))
+    lp.node.set(PDFName.of('Resources'), leaky.context.obj({ XObject: leaky.context.obj({ Im1: img.ref }) }))
+    const edits = new Map<number, ImageDrawEdit>([[-1, { place: { m: there, imageRef: img.ref } }]])
+    applyImageEdits(leaky, lp, edits)
+    const lb = await leaky.save()
+    const seen = await renderedImageMatrices(lb, 1)
+    check('a page that never restores its matrix still places it exactly', seen.length === 2 && matNear(seen[1], there), fmt(seen[1]))
+    check('and its own picture is unchanged', matNear(seen[0], [100, 0, 0, 100, 0, 0]), fmt(seen[0]))
   }
 
   console.log(failures === 0 ? '\nAll image-edit checks passed.\n' : `\n${failures} check(s) FAILED.\n`)

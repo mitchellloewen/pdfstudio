@@ -730,6 +730,14 @@ export function applyImageEdits(doc: PDFDocument, page: PDFPage, edits: Map<numb
   if (!edits.size) return
   const { root, owner } = scanTree(doc, page)
 
+  // Pictures brought in from another page have no draw of their own here:
+  // they are filed under negative indices (-1 first, then -2, …) and drawn
+  // after everything else on the page, in the order they arrived.
+  const added = [...edits.entries()]
+    .filter(([k, e]) => k < 0 && !e.deleted && e.place?.imageRef)
+    .sort((a, b) => b[0] - a[0])
+    .map(([, e]) => e.place!)
+
   // every stream that has to be rebuilt, and its ancestors with it
   const dirty = new Set<StreamNode>()
   for (const index of edits.keys()) {
@@ -737,6 +745,7 @@ export function applyImageEdits(doc: PDFDocument, page: PDFPage, edits: Map<numb
     if (!node) continue
     for (let n: StreamNode | null = node; n; n = n.parent) dirty.add(n)
   }
+  if (added.length) dirty.add(root)
   if (!dirty.has(root)) return
 
   // Phase 1, outermost first: give every dirty Form XObject a private copy, so
@@ -787,8 +796,15 @@ export function applyImageEdits(doc: PDFDocument, page: PDFPage, edits: Map<numb
   // Phase 2: rewrite the content of each dirty stream into the object it now
   // owns. Order no longer matters — every reference is already in place.
   for (const node of topDown) {
-    const bytes = rewriteStream(node, edits, nameFor)
+    let bytes = rewriteStream(node, edits, nameFor)
     if (node.formRef === null) {
+      if (added.length) {
+        // the page's own content may leave a matrix or clip in force, so it is
+        // fenced off with q … Q and the new draws start from a clean state
+        const parts: Uint8Array[] = [enc.encode('q\n'), bytes, enc.encode('\nQ\n')]
+        for (const place of added) parts.push(...wrap(place, IDENT, new Uint8Array(0), nameFor(root, place.imageRef!)))
+        bytes = concat(parts)
+      }
       if (bytes === node.bytes) continue
       page.node.set(PDFName.of('Contents'), doc.context.register(doc.context.flateStream(bytes)))
     } else {
@@ -810,8 +826,12 @@ export function applyImageEdits(doc: PDFDocument, page: PDFPage, edits: Map<numb
  * will cheerfully decode the wrong picture.
  *
  * Returns the first surviving draw for `drawIndex`, or -1 if none survives.
+ * Pictures brought in from another page (negative indices) are drawn last and
+ * never shift anything; their pixels are a stored image, so ask the model.
  */
 export function previewDrawIndex(recs: ImageEditAnnot[], drawIndex: number): number {
+  if (drawIndex < 0) return -1
+  recs = recs.filter((r) => r.drawIndex >= 0)
   let idx = 0
   for (let i = 0; i < drawIndex; i++) {
     if (!recs.some((r) => r.drawIndex === i && r.instance === 0 && r.deleted)) idx++
@@ -828,6 +848,8 @@ export function previewDrawIndex(recs: ImageEditAnnot[], drawIndex: number): num
  *
  * Instance 0 is the image the file came with — it can be re-placed or dropped.
  * Higher instances are copies the user made, which are emitted alongside it.
+ * A negative draw index is a picture brought in from another page (always a
+ * stored image); it travels as a `place` and `applyImageEdits` appends it.
  * `refFor` resolves a stored image (a crop applied for real) to the XObject it
  * was embedded as.
  */
@@ -848,4 +870,31 @@ export function buildDrawEdits(
     out.set(r.drawIndex, entry)
   }
   return out
+}
+
+/**
+ * The draw index for a picture brought onto a page from somewhere else: the
+ * next unused negative number among that page's records.
+ */
+export function nextAddedIndex(recs: ImageEditAnnot[]): number {
+  return Math.min(0, ...recs.map((r) => r.drawIndex)) - 1
+}
+
+/**
+ * Slide a placement so the picture sits on the page: wholly inside it when it
+ * fits, centred on it along any side where it doesn't. Size and angle are kept.
+ * `view` is the page box, [x0, y0, x1, y1] in user space.
+ */
+export function keepOnPage(m: Matrix, view: [number, number, number, number]): Matrix {
+  const xs = [0, 1].flatMap((u) => [0, 1].map((v) => m[0] * u + m[2] * v + m[4]))
+  const ys = [0, 1].flatMap((u) => [0, 1].map((v) => m[1] * u + m[3] * v + m[5]))
+  const shift = (lo: number, hi: number, min: number, max: number): number => {
+    if (hi - lo > max - min) return (min + max) / 2 - (lo + hi) / 2
+    if (lo < min) return min - lo
+    if (hi > max) return max - hi
+    return 0
+  }
+  const dx = shift(Math.min(...xs), Math.max(...xs), view[0], view[2])
+  const dy = shift(Math.min(...ys), Math.max(...ys), view[1], view[3])
+  return [m[0], m[1], m[2], m[3], m[4] + dx, m[5] + dy]
 }

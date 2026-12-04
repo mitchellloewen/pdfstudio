@@ -87,6 +87,11 @@ interface Props {
   onImageToggleCrop: () => void
   onImageApplyCrop: () => void
   onImageDuplicate: () => void
+  onImageCopy: () => void
+  onImageCut: () => void
+  onImagePaste: () => void
+  /** A picture has been copied and can be pasted on any page. */
+  imageCanPaste: boolean
   onImageDelete: () => void
   onImageReset: () => void
 }
@@ -904,7 +909,34 @@ export default function Toolbar(props: Props): JSX.Element {
               title="Put a second copy of this picture on the page (Ctrl+D)"
             >
               <span className="ico">⧉</span>
+              <span className="lbl">Duplicate</span>
+            </button>
+            <button
+              className="tb-tool"
+              onClick={props.onImageCopy}
+              disabled={!props.imageInfo}
+              title="Copy this picture, to paste on another page (Ctrl+C)"
+            >
+              <span className="ico">📋</span>
               <span className="lbl">Copy</span>
+            </button>
+            <button
+              className="tb-tool"
+              onClick={props.onImageCut}
+              disabled={!props.imageInfo}
+              title="Take this picture off the page, to paste on another page (Ctrl+X)"
+            >
+              <span className="ico">✀</span>
+              <span className="lbl">Cut</span>
+            </button>
+            <button
+              className="tb-tool"
+              onClick={props.onImagePaste}
+              disabled={!props.imageCanPaste}
+              title="Put the copied picture on the page in view (Ctrl+V)"
+            >
+              <span className="ico">📥</span>
+              <span className="lbl">Paste</span>
             </button>
             <button
               className="tb-tool warn"
@@ -937,7 +969,7 @@ export default function Toolbar(props: Props): JSX.Element {
               <span className="rb-hint">
                 {props.imageScanning
                   ? 'Looking for pictures on this page…'
-                  : 'Click a picture on the page. Drag it to move, corners to resize (Shift distorts), the round handle above it to turn.'}
+                  : 'Click a picture on the page. Drag it to move (onto another page, too), corners to resize (Shift distorts), the round handle above it to turn.'}
               </span>
             )}
           </div>

@@ -1835,3 +1835,8 @@ select.field-input {
   overflow: visible;
   line-height: 1.4;
 }
+
+/* The picture carried along while it is dragged must not catch the pointer. */
+.img-layer image {
+  pointer-events: none;
+}

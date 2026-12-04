@@ -40,6 +40,24 @@ interface Props {
   bitmaps: Record<number, HTMLCanvasElement | null>
   onSelect: (sel: ImageSel | null) => void
   onChange: (rec: ImageEditAnnot, tag?: string) => void
+  /**
+   * A picture was let go of outside this page. `corners` are where its unit
+   * square's (0,0), (1,0) and (0,1) ended up on screen, in client pixels — the
+   * app maps them onto whatever page is under the pointer. Returns false when
+   * there is no page there, and the drop then lands on this page as before.
+   */
+  onDropOutside?: (drop: ImageDrop) => boolean
+}
+
+/** A picture dragged off its own page. */
+export interface ImageDrop {
+  leafId: string
+  sel: ImageSel
+  rec?: ImageEditAnnot
+  crop: Box
+  corners: [{ x: number; y: number }, { x: number; y: number }, { x: number; y: number }]
+  clientX: number
+  clientY: number
 }
 
 /** One drawn instance, resolved from the page scan plus the model's edits. */
@@ -154,8 +172,10 @@ function croppedTo(crop: Box, handle: { u: number; v: number }, local: Pt): Box 
 }
 
 function ImageLayer(props: Props): JSX.Element {
-  const { width, height, leafId, images, records, toScreen, toPdf, selected, cropMode, bitmaps, onSelect, onChange } = props
+  const { width, height, leafId, images, records, toScreen, toPdf, selected, cropMode, bitmaps, onSelect, onChange, onDropOutside } =
+    props
   const dragRef = useRef<Drag | null>(null)
+  const svgRef = useRef<SVGSVGElement | null>(null)
   const [live, setLive] = useState<{ sel: ImageSel; m: Matrix; crop: Box } | null>(null)
   const [hover, setHover] = useState<ImageSel | null>(null)
 
@@ -181,6 +201,18 @@ function ImageLayer(props: Props): JSX.Element {
         base: img
       })
     }
+  }
+  // pictures brought in from another page: no draw of their own in the file,
+  // so they come straight from their records
+  for (const rec of records) {
+    if (rec.drawIndex >= 0 || rec.deleted) continue
+    instances.push({
+      sel: { drawIndex: rec.drawIndex, instance: rec.instance },
+      m: rec.m,
+      crop: rec.crop ?? FULL,
+      rec,
+      base: { index: rec.drawIndex, ctm: rec.m, pxWidth: 0, pxHeight: 0, inline: false, nested: false }
+    })
   }
 
   /** Screen positions of a placement's four corners, in unit-square order. */
@@ -291,6 +323,27 @@ function ImageLayer(props: Props): JSX.Element {
     const inst = instances.find((i) => sameSel(i.sel, drag.sel))
     if (!inst) return
     const next = draggedTo(drag, toPdf(e.clientX, e.clientY), e.shiftKey)
+    if (drag.kind === 'move' && onDropOutside && svgRef.current) {
+      const box = svgRef.current.getBoundingClientRect()
+      const outside =
+        e.clientX < box.left || e.clientX > box.left + width || e.clientY < box.top || e.clientY > box.top + height
+      if (outside) {
+        const at = (u: number, v: number): { x: number; y: number } => {
+          const p = toScreen(applyM(next.m, u, v))
+          return { x: box.left + p.x, y: box.top + p.y }
+        }
+        const handled = onDropOutside({
+          leafId,
+          sel: drag.sel,
+          rec: inst.rec,
+          crop: next.crop,
+          corners: [at(0, 0), at(1, 0), at(0, 1)],
+          clientX: e.clientX,
+          clientY: e.clientY
+        })
+        if (handled) return
+      }
+    }
     const moved = next.m.some((v, i) => Math.abs(v - drag.origM[i]) > 1e-6)
     const cropped = (['x', 'y', 'w', 'h'] as const).some((k) => Math.abs(next.crop[k] - drag.origCrop[k]) > 1e-6)
     if (!moved && !cropped) return
@@ -314,6 +367,7 @@ function ImageLayer(props: Props): JSX.Element {
 
   return (
     <svg
+      ref={svgRef}
       className="img-layer"
       width={width}
       height={height}
@@ -333,6 +387,9 @@ function ImageLayer(props: Props): JSX.Element {
         const poly = pts.map((p) => `${p.x},${p.y}`).join(' ')
         const bitmap = bitmaps[inst.sel.drawIndex]
         const showFull = isSel && cropMode
+        // while a picture is being moved, carry the picture itself, not just
+        // its outline (when its pixels have been decoded)
+        const dragging = !!live && sameSel(live.sel, inst.sel) && !cropMode
 
         // in crop mode the whole image is shown, dimmed outside the crop
         const fm = fullMatrix(m, crop)
@@ -343,6 +400,16 @@ function ImageLayer(props: Props): JSX.Element {
           <g key={key}>
             {showFull && bitmap && (
               <ImageGhost canvas={bitmap} matrix={fm} toScreen={toScreen} clipId={`imgclip-${key}`} clipPoly={poly} />
+            )}
+            {dragging && bitmap && (
+              <ImageGhost
+                canvas={bitmap}
+                matrix={fm}
+                toScreen={toScreen}
+                clipId={`imgclip-${key}`}
+                clipPoly={poly}
+                faded={false}
+              />
             )}
             {showFull && (
               <polygon points={fullPts.map((p) => `${p.x},${p.y}`).join(' ')} className="img-full-outline" />
@@ -419,13 +486,16 @@ function ImageGhost({
   matrix,
   toScreen,
   clipId,
-  clipPoly
+  clipPoly,
+  faded = true
 }: {
   canvas: HTMLCanvasElement
   matrix: Matrix
   toScreen: (p: Pt) => { x: number; y: number }
   clipId: string
   clipPoly: string
+  /** Also show the cropped-away part, dimmed (the crop guide). */
+  faded?: boolean
 }): JSX.Element | null {
   // an <image> has its origin at the top-left with y running down, which is
   // (0,1) of the PDF unit square
@@ -440,7 +510,9 @@ function ImageGhost({
         <polygon points={clipPoly} />
       </clipPath>
       {/* the whole picture, faded: this is the part the crop throws away */}
-      <image href={href} x={0} y={0} width={1} height={1} transform={t} opacity={0.3} preserveAspectRatio="none" />
+      {faded && (
+        <image href={href} x={0} y={0} width={1} height={1} transform={t} opacity={0.3} preserveAspectRatio="none" />
+      )}
       {/* and the part being kept, at full strength */}
       <image
         href={href}
