@@ -763,6 +763,11 @@ export function optimizeContentStream(
           // primitives that use it; only switch when the matrix changes.
           if (!sameMat(flat.group, openGroup)) {
             closeGroup()
+            // Strokes held for merging were written in the space *outside*
+            // the group we're about to open. Flush them first: otherwise they
+            // land inside the new `q <group> cm` and draw under its matrix —
+            // AECOM's bubble numbers vanished off C-1003 / C-3001 this way.
+            flushMerge()
             if (flat.group) {
               emit('q')
               for (const v of flat.group) emit(fmt(v, 6))
@@ -779,6 +784,8 @@ export function optimizeContentStream(
             let e = k
             while (e < ft.length && !PAINT_OPS.has(ft[e])) e++
             if (e >= ft.length) {
+              // Never let anything overtake strokes still held for merging.
+              if (k < ft.length) flushMerge()
               for (; k < ft.length; k++) emit(ft[k])
               break
             }

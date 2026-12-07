@@ -207,8 +207,18 @@ async function ocrRecognize(image: Buffer): Promise<OcrWordOut[]> {
 }
 
 const ocrCacheDir = (): string => join(app.getPath('userData'), 'ocr-cache')
-/** Optimised render copies of heavy documents, keyed by hash of the original. */
-const optCacheDir = (): string => join(app.getPath('userData'), 'opt-cache')
+/** Optimised render copies of heavy documents, keyed by hash of the original.
+ *  Bump OPT_CACHE_VERSION whenever the optimiser's output changes for the
+ *  better: a copy cached by a buggy optimiser would otherwise be served for
+ *  that file forever. v2 = 2.4.1 stroke-merge fix (bubble numbers vanished). */
+const OPT_CACHE_VERSION = 2
+const optCacheDir = (): string => join(app.getPath('userData'), `opt-cache-v${OPT_CACHE_VERSION}`)
+/** Cache folders left by older optimisers — removed at startup. */
+const staleOptCacheDirs = (): string[] => [
+  join(app.getPath('userData'), 'opt-cache'),
+  ...Array.from({ length: OPT_CACHE_VERSION - 2 }, (_, i) =>
+    join(app.getPath('userData'), `opt-cache-v${i + 2}`))
+]
 /** Keep the cache bounded — these are whole PDFs, ~10 MB each on plan sets. */
 const OPT_CACHE_BUDGET = 600 * 1024 * 1024
 const isSafeHash = (h: string): boolean => /^[a-f0-9]{16,128}$/i.test(h)
@@ -546,6 +556,8 @@ function bootstrap(): void {
     app.setAppUserModelId('ca.dirtpro.pdfstudio')
     await loadRecents()
     buildMenu()
+    // Drop render copies made by an older optimiser (background, best effort).
+    for (const d of staleOptCacheDirs()) fs.rm(d, { recursive: true, force: true }).catch(() => {})
 
     // Which file the launch asked for, without reading it — lets the renderer
     // show "Opening …" straight away while getStartupFile does the slow part.
