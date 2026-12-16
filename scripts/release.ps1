@@ -5,7 +5,7 @@
 .DESCRIPTION
   1. Refuses to run if the working tree has uncommitted changes or if the
      version in package.json already has a release tag.
-  2. npm run build:win  ->  dist\PDF-Studio-Setup-<ver>.exe + dist\latest.yml
+  2. npm run build:win  ->  dist\Prairie-PDF-Setup-<ver>.exe + dist\latest.yml
   3. git tag v<ver>, push main + tag
   4. gh release create v<ver> with the installer, its blockmap and latest.yml
 
@@ -53,7 +53,6 @@ if (git tag -l $tag) { throw "$tag already exists - bump the version in package.
 cmd /c "gh release view $tag -R $repo >nul 2>&1"
 if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists on GitHub" }
 
-$exe = "dist\PDF-Studio-Setup-$version.exe"
 $yml = 'dist\latest.yml'
 
 if (-not $SkipBuild) {
@@ -61,7 +60,11 @@ if (-not $SkipBuild) {
   npm run build:win
   if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 }
-foreach ($f in @($exe, "$exe.blockmap", $yml)) {
+if (-not (Test-Path $yml)) { throw "missing build output: $yml" }
+# The installer's name comes from latest.yml (its `path:`), the same field the
+# app's updater downloads by, so the two can never disagree.
+$exe = 'dist\' + (Select-String -Path $yml -Pattern '^path:\s*(\S+)').Matches[0].Groups[1].Value
+foreach ($f in @($exe, "$exe.blockmap")) {
   if (-not (Test-Path $f)) { throw "missing build output: $f" }
 }
 $ymlVersion = (Select-String -Path $yml -Pattern '^version:\s*(\S+)').Matches[0].Groups[1].Value
