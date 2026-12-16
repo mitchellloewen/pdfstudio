@@ -10,6 +10,19 @@
 ; update never resets anyone's default PDF app. Only the names people see say
 ; Prairie PDF.
 
+; Point a shortcut's icon at resources\prairie-pdf.ico. Windows caches icons by
+; path + index, and for "PDF Studio.exe,0" the cache still holds the Electron
+; atom that PDF Studio <= 2.4.1 had, so pins kept the atom after 2.5.0 until
+; the icon cache was cleared and Explorer restarted. A path Windows has never
+; seen has nothing cached. Runs after electron-builder made/kept the shortcuts.
+!macro PrairieRepointLnk LNK
+  ${If} ${FileExists} "${LNK}"
+    CreateShortCut "${LNK}" "$INSTDIR\PDF Studio.exe" "" "$INSTDIR\resources\prairie-pdf.ico" 0 "" "" "Prairie PDF"
+    WinShell::SetLnkAUMI "${LNK}" "${APP_ID}"
+    ClearErrors
+  ${EndIf}
+!macroend
+
 !macro customInstall
   WriteRegStr HKCU "Software\Classes\PDFStudio.pdf" "" "PDF Document"
   WriteRegStr HKCU "Software\Classes\PDFStudio.pdf" "FriendlyTypeName" "PDF Document"
@@ -29,6 +42,11 @@
   WriteRegStr HKCU "Software\Prairie PDF\Capabilities" "ApplicationDescription" "Local PDF reader, editor, form-filler, signer and takeoff tool."
   WriteRegStr HKCU "Software\Prairie PDF\Capabilities\FileAssociations" ".pdf" "PDFStudio.pdf"
   WriteRegStr HKCU "Software\RegisteredApplications" "Prairie PDF" "Software\Prairie PDF\Capabilities"
+
+  !insertmacro PrairieRepointLnk "$SMPROGRAMS\Prairie PDF.lnk"
+  !insertmacro PrairieRepointLnk "$DESKTOP\Prairie PDF.lnk"
+  !insertmacro PrairieRepointLnk "$APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Prairie PDF.lnk"
+  !insertmacro PrairieRepointLnk "$APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\PDF Studio.lnk"
 
   ; SHCNE_ASSOCCHANGED — refresh the shell's association cache
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'

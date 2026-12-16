@@ -27,6 +27,11 @@ extraResources:
     to: tessdata
     filter:
       - '**/*'
+  # Shortcuts and taskbar pins take their icon from this file, not from the
+  # .exe: Windows caches icons by path, and PDF Studio.exe's cached icon is the
+  # old Electron atom (see customInstall in build/installer.nsh).
+  - from: build/icon.ico
+    to: prairie-pdf.ico
 asarUnpack:
   - resources/**
   # tesseract.js spawns a worker thread and loads WASM from real file paths —

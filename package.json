@@ -1,6 +1,6 @@
 {
   "name": "pdf-studio",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "description": "Prairie PDF",
   "author": "Dirt Pro Inc",
   "main": "./out/main/index.js",
