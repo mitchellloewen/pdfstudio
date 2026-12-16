@@ -1,5 +1,9 @@
 appId: ca.dirtpro.pdfstudio
-productName: PDF Studio
+productName: Prairie PDF
+# The .exe keeps its pre-rename name. Renaming it would break taskbar pins and
+# could reset Windows' default PDF app for everyone who updates from PDF
+# Studio (<= 2.4.1); people only ever see productName / shortcutName.
+executableName: PDF Studio
 directories:
   buildResources: build
   output: dist
@@ -36,7 +40,8 @@ win:
         - x64
   # No spaces: GitHub rewrites spaces in asset names, and the updater fetches
   # the asset by this exact name.
-  artifactName: PDF-Studio-Setup-${version}.${ext}
+  artifactName: Prairie-PDF-Setup-${version}.${ext}
+  icon: build/icon.ico
 # Releases live on GitHub. `npm run build:win` never uploads (publish: never);
 # scripts/release.ps1 does that with gh. The block is here so electron-builder
 # writes dist/latest.yml, which src/main/updater.ts reads from the release.
@@ -50,7 +55,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: PDF Studio
+  shortcutName: Prairie PDF
   include: build/installer.nsh
 fileAssociations:
   - ext: pdf

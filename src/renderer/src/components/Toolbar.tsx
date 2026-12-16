@@ -457,7 +457,7 @@ export default function Toolbar(props: Props): JSX.Element {
                   Build a faster copy…
                 </button>
                 <button className="dm-item" onClick={() => { close(); cmd('default-apps') }}>
-                  Set PDF Studio as default PDF app…
+                  Set Prairie PDF as default PDF app…
                 </button>
                 <div className="dm-sep" />
                 <button className="dm-item" onClick={() => { close(); cmd('quit') }}>
@@ -517,7 +517,7 @@ export default function Toolbar(props: Props): JSX.Element {
                   </button>
                   <div className="dm-sep" />
                   <button className="dm-item" onClick={() => { close(); cmd('about') }}>
-                    About PDF Studio <span className="dm-kbd">v{props.appVersion}</span>
+                    About Prairie PDF <span className="dm-kbd">v{props.appVersion}</span>
                   </button>
                 </>
               )

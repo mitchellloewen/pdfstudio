@@ -19,7 +19,7 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { err
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
-    console.error('[PDF Studio] renderer crash', error, info)
+    console.error('[Prairie PDF] renderer crash', error, info)
   }
 
   render(): React.ReactNode {
@@ -28,10 +28,10 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { err
         <div className="crash">
           <div className="crash-card">
             <h1>Something went wrong</h1>
-            <p>PDF Studio hit an unexpected error. Your files on disk are untouched.</p>
+            <p>Prairie PDF hit an unexpected error. Your files on disk are untouched.</p>
             <pre>{String(this.state.error?.message || this.state.error)}</pre>
             <button className="primary" onClick={() => window.location.reload()}>
-              Reload PDF Studio
+              Reload Prairie PDF
             </button>
           </div>
         </div>

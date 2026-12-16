@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Build PDF Studio and publish it as a GitHub release the app's updater will pick up.
+  Build Prairie PDF and publish it as a GitHub release the app's updater will pick up.
 
 .DESCRIPTION
   1. Refuses to run if the working tree has uncommitted changes or if the
@@ -70,7 +70,7 @@ if ($ymlVersion -ne $version) { throw "latest.yml says $ymlVersion but package.j
 if (-not $Notes) { $Notes = (git log -1 --pretty=%s) }
 
 Step "Tagging $tag and pushing main"
-git tag -a $tag -m "PDF Studio $version"
+git tag -a $tag -m "Prairie PDF $version"
 # git push reports progress (and "Everything up-to-date") on stderr, which
 # PowerShell 5.1 turns into a terminating error here — go through cmd.
 cmd /c "git push origin main 2>&1"
@@ -79,7 +79,7 @@ cmd /c "git push origin $tag 2>&1"
 if ($LASTEXITCODE -ne 0) { throw "git push $tag failed" }
 
 Step "Creating GitHub release $tag"
-gh release create $tag $exe "$exe.blockmap" $yml -R $repo --title "PDF Studio $version" --notes $Notes
+gh release create $tag $exe "$exe.blockmap" $yml -R $repo --title "Prairie PDF $version" --notes $Notes
 if ($LASTEXITCODE -ne 0) { throw 'gh release create failed - the tag is pushed; fix and re-run with -SkipBuild' }
 
 $size = [math]::Round((Get-Item $exe).Length / 1MB, 1)

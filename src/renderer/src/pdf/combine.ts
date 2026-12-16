@@ -92,8 +92,8 @@ export async function addPdfPages(doc: PDFDocument, bytes: ArrayBuffer): Promise
 /** Merge the items, in order, into a brand-new PDF. */
 export async function buildCombined(items: CombineItem[]): Promise<Uint8Array> {
   const out = await PDFDocument.create()
-  out.setCreator('PDF Studio')
-  out.setProducer('PDF Studio')
+  out.setCreator('Prairie PDF')
+  out.setProducer('Prairie PDF')
   for (const it of items) {
     if (it.error) continue
     if (it.kind === 'image') await addImagePage(out, it.bytes)

@@ -23,7 +23,7 @@ const execFileP = promisify(execFile)
 function logSessionStart(): void {
   const cpus = os.cpus()
   log(
-    `=== PDF Studio ${app.getVersion()} starting` +
+    `=== Prairie PDF ${app.getVersion()} starting` +
       `${app.isPackaged ? '' : ' (dev)'} — Electron ${process.versions.electron}, Chrome ${process.versions.chrome}`
   )
   log(
@@ -176,7 +176,7 @@ process.on('uncaughtException', (err) => {
     p?.then((w) => w.terminate()).catch(() => {})
     return
   }
-  dialog.showErrorBox('PDF Studio — unexpected error', s.slice(0, 2000))
+  dialog.showErrorBox('Prairie PDF — unexpected error', s.slice(0, 2000))
 })
 
 /** Drop the worker (~150 MB) after a while with no recognition work. */
@@ -289,7 +289,7 @@ function createWindow(): void {
     minHeight: 600,
     show: false,
     backgroundColor: '#1f2430',
-    title: 'PDF Studio',
+    title: 'Prairie PDF',
     // The ribbon renders its own File / View / Help menus on the tab row, so
     // the native bar would just cost a row of height. Alt still reveals it.
     autoHideMenuBar: true,
@@ -340,7 +340,7 @@ function createWindow(): void {
       cancelId: 1,
       title: 'Unsaved changes',
       message: 'You have unsaved changes.',
-      detail: 'Close PDF Studio anyway? Unsaved edits will be lost.'
+      detail: 'Close Prairie PDF anyway? Unsaved edits will be lost.'
     })
     if (r !== 0) e.preventDefault()
   })
@@ -371,8 +371,8 @@ function createWindow(): void {
 function showAbout(): void {
   if (!mainWindow) return
   dialog.showMessageBox(mainWindow, {
-    title: 'About PDF Studio',
-    message: 'PDF Studio',
+    title: 'About Prairie PDF',
+    message: 'Prairie PDF',
     detail:
       'Local PDF reader, editor, form-filler, signer & takeoff tool.\nVersion ' +
       app.getVersion() +
@@ -384,7 +384,7 @@ function showAbout(): void {
 function runAppCommand(cmd: string): void {
   switch (cmd) {
     case 'default-apps':
-      shell.openExternal('ms-settings:defaultapps?registeredAppUser=PDF%20Studio')
+      shell.openExternal('ms-settings:defaultapps?registeredAppUser=Prairie%20PDF')
       break
     case 'devtools':
       mainWindow?.webContents.toggleDevTools()
@@ -438,10 +438,10 @@ function buildMenu(): void {
         { label: 'Remove Restrictions (Unlock)', click: () => send('unlock') },
         { type: 'separator' },
         {
-          label: 'Set PDF Studio as Default PDF App…',
-          // deep-link straight to PDF Studio's own default-apps page; Windows
+          label: 'Set Prairie PDF as Default PDF App…',
+          // deep-link straight to Prairie PDF's own default-apps page; Windows
           // falls back to the general Default Apps screen if unsupported
-          click: () => shell.openExternal('ms-settings:defaultapps?registeredAppUser=PDF%20Studio')
+          click: () => shell.openExternal('ms-settings:defaultapps?registeredAppUser=Prairie%20PDF')
         },
         { type: 'separator' },
         { role: 'quit' }
@@ -469,7 +469,7 @@ function buildMenu(): void {
         { label: 'Release Notes (GitHub)', click: () => shell.openExternal(RELEASES_PAGE) },
         { label: 'Open Log Folder', click: () => runAppCommand('logs') },
         { type: 'separator' },
-        { label: 'About PDF Studio', click: () => showAbout() }
+        { label: 'About Prairie PDF', click: () => showAbout() }
       ]
     }
   ]

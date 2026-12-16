@@ -148,5 +148,5 @@ export function installDevApiShim(): void {
     removeSignature: async () => {}
   }
   ;(window as unknown as { api: Api }).api = shim
-  console.info('[PDF Studio] running in browser mode (dev shim active)')
+  console.info('[Prairie PDF] running in browser mode (dev shim active)')
 }

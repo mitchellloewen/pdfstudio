@@ -1034,7 +1034,7 @@ export default function App(): JSX.Element {
    * silently in the background: same rewrite, but here the result becomes the
    * tab's source bytes rather than just its render document, because the point
    * is to hand someone a file that is fast everywhere — Bluebeam, a phone, a
-   * browser — not only in PDF Studio.
+   * browser — not only in Prairie PDF.
    */
   const handleOptimize = useCallback(async () => {
     const tab = tabsRef.current.find((t) => t.id === activeIdRef.current)
@@ -2621,7 +2621,7 @@ export default function App(): JSX.Element {
     const item: SigItem = { id, ext, bytes, ...meta }
     setSigs((s) => [...s, item])
     setActiveSigId(item.id)
-    toast('Signature saved — it will be available every time you open PDF Studio.', 'ok')
+    toast('Signature saved — it will be available every time you open Prairie PDF.', 'ok')
     return item
   }, [toast])
 
@@ -3466,7 +3466,7 @@ export default function App(): JSX.Element {
     return window.api.onUpdate((s) => {
       setUpdateState(s)
       if (s.state === 'ready') {
-        toast(`PDF Studio ${s.version} is downloaded — it installs when you close PDF Studio, or Help → Restart to update now.`, 'ok')
+        toast(`Prairie PDF ${s.version} is downloaded — it installs when you close Prairie PDF, or Help → Restart to update now.`, 'ok')
         manualCheckRef.current = false
       } else if (s.state === 'none' && manualCheckRef.current) {
         toast(`You're up to date (${s.version}).`, 'info')
@@ -3819,7 +3819,7 @@ export default function App(): JSX.Element {
               <OpeningNotice files={opening} />
             ) : !launchChecked ? null : (
               <div className="empty-card">
-                <h1>PDF Studio</h1>
+                <h1>Prairie PDF</h1>
                 <p>Read, edit, fill, sign, measure, and unlock PDFs — all offline on your machine.</p>
                 <div className="empty-actions">
                   <button className="primary big" onClick={handleOpen}>

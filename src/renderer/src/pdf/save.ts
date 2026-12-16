@@ -636,7 +636,7 @@ export async function bakeAndSave(srcBytes: ArrayBuffer, model: DocModel, opts: 
   // expensive) annotation import pass at all.
   setEditableKeyword(doc, !opts.flatten && countEditable(model.annotations) > 0)
 
-  doc.setProducer('PDF Studio')
+  doc.setProducer('Prairie PDF')
   // pdf-lib's save-time field appearance pass walks the AcroForm with strict
   // lookups and no guards — a dangling ref in /Fields (which real-world signed
   // or incrementally-updated PDFs do have, and pdf.js shrugs off) kills the
@@ -715,6 +715,6 @@ export async function extractPages(
   }
 
   out.setTitle(model.fileName.replace(/\.pdf$/i, ''))
-  out.setProducer('PDF Studio')
+  out.setProducer('Prairie PDF')
   return out.save()
 }

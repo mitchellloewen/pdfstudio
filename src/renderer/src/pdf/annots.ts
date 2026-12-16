@@ -80,8 +80,14 @@ type LitDict = { [k: string]: Lit }
 
 /** Private key holding the fields a standard annotation can't carry. */
 const META = 'PDFStudio'
-/** /T on every annotation we write — also how a foreign annotation is told apart. */
-const AUTHOR = 'PDF Studio'
+/** /T on every annotation we write (the author other readers show). */
+const AUTHOR = 'Prairie PDF'
+/**
+ * META /App on every annotation we write — how a foreign annotation is told
+ * apart. Stays 'PDF Studio' (the app's old name) so files saved before the
+ * rename still open with their marks editable.
+ */
+const APP_MARK = 'PDF Studio'
 /**
  * Added to the document's Keywords when a save leaves editable annotations
  * behind, so opening a file can skip the import pass (a full pdf-lib parse)
@@ -489,7 +495,7 @@ export function writeStudioAnnot(
 
   const color = hexToRgb((an as RectAnnot).color || (an as MarkupAnnot).color)
   const meta: LitDict = {
-    App: PDFString.of(AUTHOR),
+    App: PDFString.of(APP_MARK),
     Kind: PDFString.of(kind),
     Color: PDFString.of((an as RectAnnot).color || (an as MarkupAnnot).color || '')
   }
@@ -650,7 +656,7 @@ function readShape(meta: PDFDict, kind: ShapeKind, id: string, color: string): A
 /** Rebuild one model annotation from an annotation dictionary we wrote. */
 function readStudioAnnot(dict: PDFDict): Annotation | null {
   const meta = dict.lookup(PDFName.of(META))
-  if (!(meta instanceof PDFDict) || str(meta, 'App') !== AUTHOR) return null
+  if (!(meta instanceof PDFDict) || str(meta, 'App') !== APP_MARK) return null
   const kind = str(meta, 'Kind') as StudioKind | undefined
   if (!kind || !SUBTYPE[kind]) return null
   const id = str(dict, 'NM') || uid()
