@@ -921,6 +921,13 @@ body {
 .annot.whiteout {
   cursor: move;
 }
+/* Save always puts whiteout under every other mark, whichever was made first.
+   Show it that way too (.page-overlay is the stacking context, so -1 stays
+   above the page itself). */
+.annot.whiteout,
+.annot.cover {
+  z-index: -1;
+}
 .whiteout-fill {
   width: 100%;
   height: 100%;

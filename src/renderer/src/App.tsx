@@ -73,6 +73,7 @@ import HeaderFooterDialog, {
 } from './components/HeaderFooterDialog'
 import CombineDialog from './components/CombineDialog'
 import { addImagePage, buildCombined, describeFile, kindForName, type CombineItem } from './pdf/combine'
+import { readPortfolio, suggestedSavePath, type PortfolioContents } from './pdf/portfolio'
 import PagePickDialog from './components/PagePickDialog'
 import PageSizeDialog from './components/PageSizeDialog'
 import { mergeIntoLines, selectionGlyphRects, type Bar } from './selectionLines'
@@ -81,6 +82,8 @@ interface DocTab {
   id: string
   srcBytes: ArrayBuffer
   srcPath: string | null
+  /** The portfolio this file came out of. It has no file of its own until saved. */
+  portfolioPath: string | null
   pdfDoc: PDFDocumentProxy
   model: DocModel
   zoom: number
@@ -149,6 +152,28 @@ interface SearchState {
   open: boolean
   query: string
   fuzzy: boolean
+}
+
+/** Swap any portfolio for the PDFs inside it, so its cover page isn't used. */
+async function expandPortfolios(
+  files: { name: string; bytes: ArrayBuffer }[]
+): Promise<{ name: string; bytes: ArrayBuffer }[]> {
+  const out: { name: string; bytes: ArrayBuffer }[] = []
+  for (const f of files) {
+    let inside: PortfolioContents | null = null
+    if (kindForName(f.name) === 'pdf') {
+      try {
+        const doc = await loadPdf(f.bytes)
+        inside = await readPortfolio(doc)
+        await doc.destroy().catch(() => {})
+      } catch {
+        /* unreadable or password-protected: the caller reports it */
+      }
+    }
+    if (inside?.pdfs.length) out.push(...(await expandPortfolios(inside.pdfs)))
+    else out.push(f)
+  }
+  return out
 }
 
 const NO_SEARCH: SearchState = { open: false, query: '', fuzzy: false }
@@ -496,6 +521,7 @@ export default function App(): JSX.Element {
         password?: string
         replaceId?: string
         srcPath?: string | null
+        portfolioPath?: string | null
         /** Carry per-page calibrations across a rebuild (flatten), by page index. */
         calibrationsByPage?: (Calibration | undefined)[]
         /** Open as unsaved (a freshly combined document has no file yet). */
@@ -510,7 +536,7 @@ export default function App(): JSX.Element {
         /** OCR words to carry across, by source page. */
         ocrPages?: Record<number, OcrWord[]>
       } = {}
-    ) => {
+    ): Promise<{ tabId: string } | { portfolio: PortfolioContents }> => {
       let srcBytes = bytes
       const timer = stepTimer(`${opts.replaceId ? 'rebuild' : 'open'} ${name} (${mb(bytes.byteLength)})`)
       let doc: PDFDocumentProxy
@@ -545,6 +571,27 @@ export default function App(): JSX.Element {
         console.warn('could not pre-decrypt locked file', e)
       }
       timer.step(unlocked ? 'unlock+reparse' : 'permissions')
+
+      // A portfolio is only a cover page around the real files: hand those back
+      // to the caller to open instead. One with no PDFs inside still opens as
+      // its cover, with a note saying what it holds.
+      let signed = false
+      if (!opts.replaceId) {
+        try {
+          const portfolio = await readPortfolio(doc)
+          if (portfolio?.pdfs.length) {
+            timer.done(`portfolio: ${portfolio.pdfs.length} PDFs, ${portfolio.others.length} other files inside`)
+            // wait: pdf.js refuses to load the next file while its worker is letting go of this one
+            await doc.destroy().catch(() => {})
+            return { portfolio }
+          }
+          if (portfolio) toast(`${name} is a portfolio with no PDFs inside. It holds: ${portfolio.others.join(', ')}`)
+          const info = (await doc.getMetadata())?.info as { IsSignaturesPresent?: boolean } | undefined
+          signed = !!info?.IsSignaturesPresent
+        } catch (e) {
+          console.warn('could not check for a portfolio', e)
+        }
+      }
 
       // A file we saved with editable marks says so in its Keywords. Lift those
       // annotations back out into the model and strip them from the document,
@@ -629,6 +676,8 @@ export default function App(): JSX.Element {
         id: opts.replaceId ?? uid(),
         srcBytes,
         srcPath: opts.srcPath ?? null,
+        portfolioPath:
+          opts.portfolioPath ?? tabsRef.current.find((t) => t.id === opts.replaceId)?.portfolioPath ?? null,
         pdfDoc: doc,
         model: opts.model ?? { fileName: name, leaves, annotations: restoredAnnots, images: {}, calibrations },
         zoom,
@@ -672,6 +721,11 @@ export default function App(): JSX.Element {
         newTab.id
       )
 
+      if (signed)
+        toast(
+          `${name} is digitally signed. You can still fill it in and sign it, but Adobe may then show the earlier signature as invalid.`
+        )
+
       // form-field detection runs in the background so big docs open instantly
       const tFields = performance.now()
       detectFields(doc, leaves)
@@ -700,8 +754,40 @@ export default function App(): JSX.Element {
       // first, and startSpeedUp starts OCR once that is in.
       if (renderHold) setTimeout(() => speedUpRef.current?.(newTab.id), 100)
       else setTimeout(() => ocrRunRef.current?.(newTab.id), 100)
+      return { tabId: newTab.id }
     },
-    []
+    [toast]
+  )
+
+  /** Open every PDF inside a portfolio as its own tab, landing on the first. */
+  const openPortfolio = useCallback(
+    async (portfolio: PortfolioContents, name: string, path: string | null) => {
+      let firstId: string | null = null
+      let opened = 0
+      const failed: string[] = []
+      const queue = [...portfolio.pdfs]
+      const others = [...portfolio.others]
+      for (let f = queue.shift(); f; f = queue.shift()) {
+        try {
+          const res = await buildTab(f.bytes, f.name, { portfolioPath: path })
+          if ('portfolio' in res) {
+            queue.unshift(...res.portfolio.pdfs)
+            others.push(...res.portfolio.others)
+            continue
+          }
+          firstId ??= res.tabId
+          opened++
+        } catch (err) {
+          console.error(err)
+          failed.push(f.name + (isPasswordException(err).needsPassword ? ' (needs a password)' : ''))
+        }
+      }
+      if (firstId) setActiveId(firstId)
+      if (opened) toast(`${name} is a portfolio. Opened the ${opened === 1 ? 'PDF' : `${opened} PDFs`} inside.`, 'ok')
+      if (others.length) toast(`Also inside, but not PDFs (open the portfolio in Adobe to get them): ${others.join(', ')}`)
+      if (failed.length) toast(`Could not open from the portfolio: ${failed.join(', ')}`, 'err')
+    },
+    [buildTab, toast]
   )
 
   const beginOpening = useCallback((info: OpeningInfo) => {
@@ -718,7 +804,8 @@ export default function App(): JSX.Element {
       beginOpening({ path: key, name, size: bytes.byteLength })
       setBusy(true)
       try {
-        await buildTab(bytes, name, { srcPath })
+        const res = await buildTab(bytes, name, { srcPath })
+        if ('portfolio' in res) await openPortfolio(res.portfolio, name, srcPath)
       } catch (err) {
         const pw = isPasswordException(err)
         if (pw.needsPassword) {
@@ -734,7 +821,7 @@ export default function App(): JSX.Element {
         endOpening(key)
       }
     },
-    [buildTab, toast, beginOpening, endOpening]
+    [buildTab, openPortfolio, toast, beginOpening, endOpening]
   )
 
   const handleOpen = useCallback(async () => {
@@ -763,9 +850,10 @@ export default function App(): JSX.Element {
       if (!pending) return
       setBusy(true)
       try {
-        await buildTab(pending.bytes, pending.name, { password: pw, srcPath: pending.path })
+        const res = await buildTab(pending.bytes, pending.name, { password: pw, srcPath: pending.path })
         setPasswordOpen(false)
         pendingOpenRef.current = null
+        if ('portfolio' in res) await openPortfolio(res.portfolio, pending.name, pending.path)
       } catch (err) {
         const info = isPasswordException(err)
         if (info.needsPassword) setPasswordWrong(true)
@@ -777,7 +865,7 @@ export default function App(): JSX.Element {
         setBusy(false)
       }
     },
-    [buildTab, toast]
+    [buildTab, openPortfolio, toast]
   )
 
   const reallyCloseTab = useCallback((id: string) => {
@@ -1128,7 +1216,12 @@ export default function App(): JSX.Element {
           toast('Saved.', 'ok')
           return true
         }
-        const path = await window.api.savePdf(buf, tab.model.fileName)
+        const path = await window.api.savePdf(
+          buf,
+          tab.portfolioPath && !tab.srcPath
+            ? suggestedSavePath(tab.model.fileName, tab.portfolioPath)
+            : tab.model.fileName
+        )
         if (!path) {
           setStatus('Save cancelled.', tabId)
           return false
@@ -1413,7 +1506,7 @@ export default function App(): JSX.Element {
   const insertFromPdf = useCallback(async () => {
     const tab = tabsRef.current.find((t) => t.id === activeIdRef.current)
     if (!tab) return
-    const others = await window.api.openPdfs('Insert pages from…')
+    const others = await expandPortfolios(await window.api.openPdfs('Insert pages from…'))
     if (!others.length) return
     await mutateSource(
       async (doc) => {
@@ -2884,7 +2977,8 @@ export default function App(): JSX.Element {
   /** Read files into list rows (page counts arrive async) and append them. */
   const addCombineFiles = useCallback(async (files: { name: string; bytes: ArrayBuffer }[]) => {
     if (!files.length) return
-    const rows = await Promise.all(files.map((f) => describeFile(f.name, f.bytes)))
+    const real = await expandPortfolios(files)
+    const rows = await Promise.all(real.map((f) => describeFile(f.name, f.bytes)))
     setCombineItems((cur) => [...(cur ?? []), ...rows])
   }, [])
 
