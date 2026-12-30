@@ -675,8 +675,11 @@ function PageView(props: Props): JSX.Element {
         aspect = dims.h / dims.w
       }
       const screenW = 180
-      const b = offsetByScreen(at, screenW, screenW * aspect)
-      onPlaceSignature(leaf.id, at, b)
+      // The click marks the bottom-left corner: click the start of a signature
+      // line and the signature sits on it, up and to the right.
+      const a = offsetByScreen(at, 0, -screenW * aspect)
+      const b = offsetByScreen(at, screenW, 0)
+      onPlaceSignature(leaf.id, a, b)
       setTool('select')
     },
     [signatureAspect, onNeedSignature, offsetByScreen, leaf.id, onPlaceSignature, setTool]
